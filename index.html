@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Voltage Reminder + Logger</title>
+<style>
+  body { font-family: Arial, sans-serif; padding: 18px; background:#f7f9fc; color:#111; }
+  h1 { margin:0 0 6px 0; font-size:20px; }
+  p { margin:0 0 12px 0; color:#333; }
+  .controls { margin-top:12px; }
+  button { padding:8px 12px; margin:6px 8px 6px 0; cursor:pointer; border-radius:6px; border:1px solid #ccc; background:#fff; }
+  #timer { font-size:20px; margin-top:14px; color:#222; }
+  #message { font-size:16px; margin-top:10px; color:#222; }
+  .danger { color:#c62828; }
+  .ok { color:#2e7d32; }
+  .panel { margin-top:16px; background:#fff; padding:12px; border-radius:8px; box-shadow:0 1px 3px rgba(0,0,0,0.06); }
+  table { width:100%; border-collapse:collapse; margin-top:10px; }
+  th, td { padding:8px 6px; border-bottom:1px solid #eee; text-align:left; font-size:13px; }
+  th { background:#fafafa; font-weight:600; }
+  .small { font-size:12px; color:#666; }
+  .stats { display:flex; gap:12px; flex-wrap:wrap; }
+  .stat { padding:8px 10px; background:#f1f7ff; border-radius:6px; border:1px solid #dbeeff; min-width:140px; }
+</style>
+</head>
+<body>
+
+<h1>Voltage Reminder & Logger ⚡</h1>
+<p>Reminds every 10 minutes, asks your voltage, and saves each reading with time. Data shown below.</p>
+
+<div class="controls">
+  <button id="allowBtn">Request Notification Permission</button>
+  <button id="skipButton">Skip Reminders for Today</button>
+  <button id="resetButton">Reset Timer & Clear Skip</button>
+  <button id="exportBtn">Export CSV</button>
+  <button id="clearDataBtn">Clear All Records</button>
+</div>
+
+<div id="timer">Next reminder in: 10:00</div>
+<div id="message"></div>
+
+<div class="panel" id="analysisPanel">
+  <h3>Summary</h3>
+  <div class="stats" id="statsArea">
+    <div class="stat">Total: <span id="statTotal">0</span></div>
+    <div class="stat">Average (V): <span id="statAvg">-</span></div>
+    <div class="stat">Min (V): <span id="statMin">-</span></div>
+    <div class="stat">Max (V): <span id="statMax">-</span></div>
+    <div class="stat">Low (&lt;210): <span id="cntVeryLow">0</span></div>
+    <div class="stat">Slightly Low (210-219): <span id="cntSlightLow">0</span></div>
+    <div class="stat">Normal (220-240): <span id="cntNormal">0</span></div>
+    <div class="stat">Slightly High (241-249): <span id="cntSlightHigh">0</span></div>
+    <div class="stat">Danger (≥250): <span id="cntDanger">0</span></div>
+  </div>
+
+  <h3 style="margin-top:12px;">Recent Readings</h3>
+  <div class="small">Newest first. Timestamp is local time.</div>
+  <table id="recordsTable">
+    <thead><tr><th>#</th><th>Voltage (V)</th><th>Message</th><th>Time</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<script>
+/* Keys and interval */
+const NEXT_KEY = 'nextReminderAt';
+const SKIP_KEY = 'skipVoltageReminder';
+const RECORDS_KEY = 'voltageRecords';
+const INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+
+/* DOM elements */
+const timerEl = document.getElementById('timer');
+const msgEl = document.getElementById('message');
+const allowBtn = document.getElementById('allowBtn');
+const skipBtn = document.getElementById('skipButton');
+const resetBtn = document.getElementById('resetButton');
+const exportBtn = document.getElementById('exportBtn');
+const clearBtn = document.getElementById('clearDataBtn');
+
+const statTotal = document.getElementById('statTotal');
+const statAvg = document.getElementById('statAvg');
+const statMin = document.getElementById('statMin');
+const statMax = document.getElementById('statMax');
+const cntVeryLow = document.getElementById('cntVeryLow');
+const cntSlightLow = document.getElementById('cntSlightLow');
+const cntNormal = document.getElementById('cntNormal');
+const cntSlightHigh = document.getElementById('cntSlightHigh');
+const cntDanger = document.getElementById('cntDanger');
+const recordsTbody = document.querySelector('#recordsTable tbody');
+
+/* Helpers */
+function todayString(){ return new Date().toDateString(); }
+function isSkippedToday(){ return localStorage.getItem(SKIP_KEY) === todayString(); }
+function getNextAt(){ const v = parseInt(localStorage.getItem(NEXT_KEY),10); return isNaN(v) ? null : v; }
+function setNextAt(ts){ localStorage.setItem(NEXT_KEY, String(ts)); }
+function clearNextAt(){ localStorage.removeItem(NEXT_KEY); }
+
+/* Records helpers */
+function loadRecords(){
+  try {
+    const raw = localStorage.getItem(RECORDS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch(e){ return []; }
+}
+function saveRecords(arr){
+  localStorage.setItem(RECORDS_KEY, JSON.stringify(arr));
+}
+function addRecord(voltage){
+  const rec = { v: voltage, ts: Date.now() };
+  const arr = loadRecords();
+  arr.push(rec);
+  saveRecords(arr);
+  updateAnalysis(); // refresh UI
+}
+
+/* UI actions */
+allowBtn.addEventListener('click', () => {
+  if ('Notification' in window) Notification.requestPermission().then(p => alert('Permission: ' + p));
+  else alert('Notifications not supported');
+});
+
+skipBtn.addEventListener('click', () => {
+  localStorage.setItem(SKIP_KEY, todayString());
+  msgEl.textContent = 'Reminders skipped for today ✅';
+  timerEl.textContent = 'Reminders skipped for today ✅';
+});
+
+resetBtn.addEventListener('click', () => {
+  clearNextAt();
+  localStorage.removeItem(SKIP_KEY);
+  setNextAt(Date.now() + INTERVAL_MS);
+  msgEl.textContent = '';
+  alert('Timer reset and skip cleared ✅');
+});
+
+exportBtn.addEventListener('click', () => {
+  const arr = loadRecords();
+  if (!arr.length) { alert('No records to export'); return; }
+  // CSV build
+  let csv = 'voltage,iso_time,local_time\n';
+  arr.forEach(r => {
+    const d = new Date(r.ts);
+    csv += `${r.v},${new Date(r.ts).toISOString()},${d.toLocaleString()}\n`;
+  });
+  const blob = new Blob([csv], {type:'text/csv'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'voltage_records.csv'; document.body.appendChild(a);
+  a.click(); a.remove(); URL.revokeObjectURL(url);
+});
+
+clearBtn.addEventListener('click', () => {
+  if (!confirm('Clear all saved voltage records? This cannot be undone.')) return;
+  localStorage.removeItem(RECORDS_KEY);
+  updateAnalysis();
+});
+
+/* Notification + prompt flow */
+function notify(title, body){
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try { new Notification(title, { body, icon: 'https://img.icons8.com/color/48/000000/electric-plug.png' }); }
+    catch(e){ console.warn(e); }
+  } else {
+    // fallback: no desktop notify
+    console.log('Notify:', title, body);
+  }
+}
+
+function promptVoltageAndShowMsg(){
+  const raw = prompt('Enter your current voltage (V):');
+  if (raw === null) return; // cancelled
+  const v = parseFloat(raw);
+  if (isNaN(v)) { msgEl.textContent = 'Invalid input. Please enter a number.'; return; }
+
+  // Moderate ranges (agreed)
+  let out = '';
+  if (v < 210) out = '⚠️ Low Voltage! Be careful!';
+  else if (v <= 219) out = '⚠️ Slightly Low – okay for short use';
+  else if (v <= 240) out = '✅ Voltage Normal – safe';
+  else if (v <= 249) out = '⚠️ Slightly High – monitor voltage';
+  else out = '❌ High Voltage! Consider shutting down';
+
+  msgEl.textContent = out;
+  msgEl.className = (v <= 240) ? 'ok' : 'danger';
+
+  // Save record
+  addRecord(v);
+}
+
+/* Fire reminder */
+function fireReminder(){
+  if (isSkippedToday()) return;
+  notify('🔌 Voltage Reminder', 'Time to check your voltage!');
+  // set next timestamp
+  setNextAt(Date.now() + INTERVAL_MS);
+  promptVoltageAndShowMsg();
+}
+
+/* Timer display — persistent via NEXT_KEY */
+function formatMS(ms){
+  ms = Math.max(0, ms);
+  const totalSec = Math.floor(ms / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h.toString().padStart(2,'0')}:${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+  return `${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+}
+
+function ensureNextAt(){
+  if (isSkippedToday()) return;
+  if (!getNextAt()) setNextAt(Date.now() + INTERVAL_MS);
+}
+
+/* Update timer tick each second and fire if overdue */
+function updateTimer(){
+  if (isSkippedToday()){
+    timerEl.textContent = 'Reminders skipped for today ✅';
+    return;
+  }
+  const nextAt = getNextAt();
+  if (!nextAt){
+    setNextAt(Date.now() + INTERVAL_MS);
+    timerEl.textContent = 'Next reminder in: ' + formatMS(INTERVAL_MS);
+    return;
+  }
+  const diff = nextAt - Date.now();
+  if (diff <= 0){
+    // overdue or reached
+    fireReminder();
+    return;
+  }
+  timerEl.textContent = 'Next reminder in: ' + formatMS(diff);
+}
+
+/* Analysis & table render */
+function updateAnalysis(){
+  const arr = loadRecords();
+  // summary
+  const total = arr.length;
+  const vals = arr.map(r => r.v);
+  const avg = vals.length ? (vals.reduce((a,b)=>a+b,0)/vals.length) : null;
+  const min = vals.length ? Math.min(...vals) : null;
+  const max = vals.length ? Math.max(...vals) : null;
+
+  // counts by moderate ranges
+  let cVeryLow=0, cSlightLow=0, cNormal=0, cSlightHigh=0, cDanger=0;
+  vals.forEach(v=>{
+    if (v < 210) cVeryLow++;
+    else if (v <= 219) cSlightLow++;
+    else if (v <= 240) cNormal++;
+    else if (v <= 249) cSlightHigh++;
+    else cDanger++;
+  });
+
+  statTotal.textContent = total;
+  statAvg.textContent = avg !== null ? avg.toFixed(2) : '-';
+  statMin.textContent = min !== null ? min : '-';
+  statMax.textContent = max !== null ? max : '-';
+  cntVeryLow.textContent = cVeryLow;
+  cntSlightLow.textContent = cSlightLow;
+  cntNormal.textContent = cNormal;
+  cntSlightHigh.textContent = cSlightHigh;
+  cntDanger.textContent = cDanger;
+
+  // table: newest first
+  recordsTbody.innerHTML = '';
+  const sorted = arr.slice().sort((a,b)=>b.ts - a.ts);
+  sorted.forEach((r,i)=>{
+    const tr = document.createElement('tr');
+    const idxTd = document.createElement('td');
+    idxTd.textContent = i+1;
+    const vTd = document.createElement('td');
+    vTd.textContent = r.v;
+    const msgTd = document.createElement('td');
+    // same message logic small
+    let m = '';
+    if (r.v < 210) m='Low';
+    else if (r.v <= 219) m='Slightly Low';
+    else if (r.v <= 240) m='Normal';
+    else if (r.v <= 249) m='Slightly High';
+    else m='Danger';
+    msgTd.textContent = m;
+    const tTd = document.createElement('td');
+    const d = new Date(r.ts);
+    tTd.textContent = d.toLocaleString();
+    tr.appendChild(idxTd); tr.appendChild(vTd); tr.appendChild(msgTd); tr.appendChild(tTd);
+    recordsTbody.appendChild(tr);
+  });
+}
+
+/* Init */
+(function init(){
+  // clear skip automatically if day changed
+  const skipDate = localStorage.getItem(SKIP_KEY);
+  if (skipDate && skipDate !== todayString()) localStorage.removeItem(SKIP_KEY);
+
+  ensureNextAt();
+
+  // request permission silently if default
+  if ('Notification' in window && Notification.permission === 'default'){
+    Notification.requestPermission().catch(()=>{});
+  }
+
+  // update UI and analysis
+  updateAnalysis();
+  updateTimer();
+  setInterval(updateTimer, 1000);
+  // Also update analysis periodically (not necessary, but in case)
+  setInterval(updateAnalysis, 5000);
+})();
+</script>
+
+</body>
+</html>
